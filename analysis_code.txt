@@ -1,0 +1,173 @@
+분석에 활용된 소스코드
+
+# 0. 필요한 라이브러리 설치
+# 주피터 노트북 기준 예시
+# (터미널/콘솔에서는 "!pip" 대신 "pip" 사용)
+!pip install pandas numpy statsmodels openpyxl
+
+# 1. 라이브러리 불러오기
+
+import pandas as pd
+import numpy as np
+import statsmodels.api as sm
+import statsmodels.formula.api as smf
+
+# 2. 데이터 로딩
+
+from ipywidgets import FileUpload, Output
+import pandas as pd
+from io import BytesIO
+from IPython.display import display
+
+out = Output()
+
+def on_upload(change):
+    with out:
+        out.clear_output()
+        
+        if len(uploader.value) == 0:
+            print("파일이 업로드되지 않았습니다.")
+            return
+        
+        # JupyterLab에서는 tuple 형태로 반환
+        uploaded_file = uploader.value[0]
+        content = uploaded_file['content']
+        
+        df = pd.read_excel(BytesIO(content))
+        print("파일이 성공적으로 로딩되었습니다.")
+        display(df.head())
+
+uploader = FileUpload(accept='.xlsx', multiple=False)
+uploader.observe(on_upload, names='value')
+
+display(uploader)
+display(out)
+
+# 3. 음이항 회귀 (종속변수: 계약 건수)
+#    - 모형: 계약 건수 ~ CSAP + GS인증 + 혁신제품 + 서비스 수
+
+
+# GLM + NegativeBinomial 사용 (로그 링크)
+nb_model = smf.glm(
+    formula='계약 건수 ~ CSAP + GS인증 + 혁신제품 + 서비스 수',
+    data=df,
+    family=sm.families.NegativeBinomial()
+).fit()
+
+print("\n[음이항 회귀 결과 요약]")
+print(nb_model.summary())
+
+# 계수, 표준오차, p값, 신뢰구간 추출
+nb_params = nb_model.params               # 계수 β
+nb_se = nb_model.bse                      # 표준오차
+nb_pvalues = nb_model.pvalues            # p값
+nb_conf = nb_model.conf_int()            # 95% CI (β 기준)
+
+# IRR 및 IRR 기준 신뢰구간 계산
+nb_irr = np.exp(nb_params)               # IRR = exp(β)
+nb_irr_ci = np.exp(nb_conf)              # CI를 exp 변환
+
+# 표 형태로 정리
+nb_table = pd.DataFrame({
+    '변수': nb_params.index,
+    '계수(β)': nb_params.values,
+    '표준오차(SE)': nb_se.values,
+    'z값': (nb_params.values / nb_se.values),
+    'p값': nb_pvalues.values,
+    'IRR(expβ)': nb_irr.values,
+    'IRR 95% CI 하한': nb_irr_ci[0].values,
+    'IRR 95% CI 상한': nb_irr_ci[1].values
+})
+
+# 보기 좋게 반올림
+nb_table_rounded = nb_table.copy()
+for col in nb_table_rounded.columns:
+    if col != '변수':
+        nb_table_rounded[col] = nb_table_rounded[col].round(4)
+
+print("\n[음이항 회귀 결과표 (반올림)]")
+print(nb_table_rounded)
+
+# 4. 로그 변환 OLS 회귀 (종속변수: log(총계약 금액))
+#    - 모형: log(총계약 금액) ~ CSAP + GS인증 + 혁신제품 + 서비스 수
+
+# 로그 변환 변수 추가
+df['log_총계약 금액'] = np.log(df['총계약 금액'])
+
+ols_model = smf.ols(
+    formula='log_총계약 금액 ~ CSAP + GS인증 + 혁신제품 + 서비스 수',
+    data=df
+).fit()
+
+print("\n[로그-OLS 회귀 결과 요약]")
+print(ols_model.summary())
+
+# 계수, 표준오차, p값, 신뢰구간 추출
+ols_params = ols_model.params            # 계수 β
+ols_se = ols_model.bse                   # 표준오차
+ols_pvalues = ols_model.pvalues          # p값
+ols_conf = ols_model.conf_int()          # 95% CI (β 기준)
+
+# exp(β) 및 exp(β) 기준 신뢰구간 계산
+ols_exp = np.exp(ols_params)
+ols_exp_ci = np.exp(ols_conf)
+
+# 표 형태로 정리
+ols_table = pd.DataFrame({
+    '변수': ols_params.index,
+    '계수(β)': ols_params.values,
+    '표준오차(SE)': ols_se.values,
+    't값': (ols_params.values / ols_se.values),
+    'p값': ols_pvalues.values,
+    'exp(β)': ols_exp.values,
+    'exp(β) 95% CI 하한': ols_exp_ci[0].values,
+    'exp(β) 95% CI 상한': ols_exp_ci[1].values
+})
+
+# 보기 좋게 반올림
+ols_table_rounded = ols_table.copy()
+for col in ols_table_rounded.columns:
+    if col != '변수':
+        ols_table_rounded[col] = ols_table_rounded[col].round(4)
+
+print("\n[로그-OLS 회귀 결과표 (반올림)]")
+print(ols_table_rounded)
+
+
+# 5. 강건성 검증
+
+
+import statsmodels.api as sm
+from statsmodels.discrete.discrete_model import NegativeBinomial
+import numpy as np
+import pandas as pd
+
+# 1) y, X 설정
+y = df['계약 건수']
+
+X = df[['CSAP', 'GS인증', '혁신제품', '서비스 수']]
+X = sm.add_constant(X)  # 절편 추가
+
+# 2) 음이항(NB2: Var = μ + α μ^2) 모형 적합
+nb2_model = NegativeBinomial(y, X, loglike_method='nb2')
+nb2_res = nb2_model.fit()
+print(nb2_res.summary())
+
+# 3) alpha 값 추출
+alpha = nb2_res.params['alpha']   # 마지막 파라미터가 alpha
+print("\n추정된 alpha:", alpha)
+
+# 4) (선택) IRR도 다시 보고 싶으면
+params = nb2_res.params.drop('alpha')
+irr = np.exp(params)
+irr_ci = np.exp(nb2_res.conf_int().loc[params.index])
+
+irr_table = pd.DataFrame({
+    '계수(β)': params,
+    'IRR': irr,
+    'IRR 95% 하한': irr_ci[0],
+    'IRR 95% 상한': irr_ci[1]
+}).round(4)
+
+print("\n[NB2 (α 추정) IRR 결과표]")
+print(irr_table)
